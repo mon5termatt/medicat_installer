@@ -88,8 +88,9 @@ constexpr wchar_t kMediCatSplitFirstFileName[] = L"MediCat.USB.v21.12.zip.001";
 constexpr wchar_t kDownloadMirror1Url[] =
     L"https://files.medicatusb.com/files/v21.12/MediCat.USB.v21.12.7z";
 
-// Optional update pack beside the exe / offline (e.g. MediCat.USB.v21.12.update.7z).
-constexpr wchar_t kMediCatUpdatePackGlob[] = L"MediCat.USB.*update.7z";
+// Optional update pack beside the exe / offline (e.g. MediCat.USB.v26.12.update.7z).
+// Must end with ".update.7z" — not the base archive or Google Drive *.zip.00x volumes.
+constexpr wchar_t kMediCatUpdatePackGlob[] = L"MediCat.USB.*.update.7z";
 
 constexpr wchar_t kDownloadAllUrl[] = L"http://medicatusb.com/#downloads";
 constexpr wchar_t kManualInstallDocUrl[] = L"https://medicatusb.com/docs/medicat/installation/manual-install/";

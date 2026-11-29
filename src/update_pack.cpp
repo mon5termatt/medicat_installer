@@ -250,8 +250,13 @@ bool ExtractJsonStringArrayField(const std::string& json, const char* key, std::
 }
 
 bool GlobEndsWithUpdate7z(const std::wstring& fileName) {
+    // Require ".update.7z" (not merely "update.7z") so main archives and
+    // Google Drive split volumes (*.zip.001–.006) never qualify.
     const std::wstring lower = ToLowerCopy(fileName);
-    return lower.size() >= 9 && lower.compare(lower.size() - 9, 9, L"update.7z") == 0;
+    constexpr wchar_t kSuffix[] = L".update.7z";
+    constexpr size_t kSuffixLen = sizeof(kSuffix) / sizeof(kSuffix[0]) - 1;
+    return lower.size() >= kSuffixLen &&
+           lower.compare(lower.size() - kSuffixLen, kSuffixLen, kSuffix) == 0;
 }
 
 bool GlobStartsWithMedicatUsb(const std::wstring& fileName) {
@@ -440,9 +445,14 @@ UpdatePackResolveResult ResolveUpdatePackPath(const std::wstring& installerRoot,
                                               const std::wstring& browseOverride) {
     UpdatePackResolveResult result;
     if (!browseOverride.empty()) {
-        result.found = FileExists(browseOverride);
         result.path = browseOverride;
         result.candidates.push_back(browseOverride);
+        // Explicit browse still has to look like MediCat.USB.*.update.7z — never a
+        // split zip volume or the base MediCat.USB.vXX.XX.7z archive.
+        const auto slash = browseOverride.find_last_of(L"\\/");
+        const std::wstring name =
+            (slash == std::wstring::npos) ? browseOverride : browseOverride.substr(slash + 1);
+        result.found = FileExists(browseOverride) && MatchesUpdatePackGlob(name);
         return result;
     }
 

@@ -9,6 +9,7 @@
 #include "resource.h"
 #include "sim_fail.h"
 #include "theme.h"
+#include "update_pack.h"
 #include "util.h"
 #include "ventoy.h"
 
@@ -220,11 +221,14 @@ constexpr int kStatusBarId = 1012;
 constexpr int kVentoySecureBootCheckId = 1013;
 constexpr int kVentoyGptCheckId = 1014;
 constexpr int kVerifyFilesBtnId = 1015;
-constexpr int kUpdatePackBrowseBtnId = 1031;
-constexpr int kUpdatePackClearBtnId = 1032;
-constexpr int kUpdatePackEditId = 1033;
-constexpr int kUpdatePackApplyBtnId = 1034;
-constexpr int kReleaseVersionComboId = 1034;
+// Update-pack / archive browse IDs must stay unique on the main window.
+// (1031 was previously shared by Browse Archive + Update Pack Browse, so picking a
+// split .zip.00x archive silently became the "update pack" path.)
+constexpr int kUpdatePackBrowseBtnId = 1040;
+constexpr int kUpdatePackClearBtnId = 1041;
+constexpr int kUpdatePackEditId = 1042;
+constexpr int kUpdatePackApplyBtnId = 1043;
+constexpr int kReleaseVersionComboId = 1035;
 constexpr int kDownloadMirror1BtnId = 1020;
 constexpr int kDownloadMirror2BtnId = 1021;
 constexpr int kDownloadGoogleDriveBtnId = 1022;
@@ -3821,14 +3825,28 @@ void Gui::BrowseUpdatePack() {
     ofn.hwndOwner = hwnd_;
     ofn.lpstrFile = fileBuf;
     ofn.nMaxFile = MAX_PATH;
-    ofn.lpstrFilter = L"7-Zip Archive (*.7z)\0*.7z\0All Files (*.*)\0*.*\0";
+    ofn.lpstrFilter =
+        L"MediCat update pack (*.update.7z)\0*.update.7z\0"
+        L"7-Zip Archive (*.7z)\0*.7z\0"
+        L"All Files (*.*)\0*.*\0";
     ofn.nFilterIndex = 1;
     ofn.Flags = OFN_FILEMUSTEXIST | OFN_PATHMUSTEXIST | OFN_EXPLORER;
     ofn.lpstrTitle = title.c_str();
     if (!GetOpenFileNameW(&ofn)) {
         return;
     }
-    updatePackPath_ = fileBuf;
+    const std::wstring selected = fileBuf;
+    const auto slash = selected.find_last_of(L"\\/");
+    const std::wstring name = (slash == std::wstring::npos) ? selected : selected.substr(slash + 1);
+    if (!MatchesUpdatePackGlob(name)) {
+        ShowMessageDialog(
+            i18n::Tr(L"messages.update_pack_invalid",
+                     L"Expected MediCat.USB.*.update.7z (for example MediCat.USB.v26.12.update.7z).\n"
+                     L"Split Google Drive volumes (*.zip.001-.006) and the base MediCat archive are not update packs."),
+            i18n::Tr(L"titles.update_pack_invalid"), MessageDialogKind::Warning);
+        return;
+    }
+    updatePackPath_ = selected;
     UpdateUpdatePackPathDisplay();
 }
 
