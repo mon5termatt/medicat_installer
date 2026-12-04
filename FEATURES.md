@@ -54,6 +54,8 @@ Legend: ✅ done · 🟡 partial · ⬜ not started
 | Verify files via MD5/hash | ✅ | Runs automatically after install extract |
 | Show pass/fail summary | ✅ | Log + `failed_files.txt` on failure |
 | Re-extract failed files (selective) | ✅ | `Extract7zArchiveSelective` via `7za @list`; `reextract.log` |
+| **Re-extract** main button | ✅ | Reads `failed_files.txt`, selective extract + re-verify; enabled when list + MediCat + archive present |
+| **Update** main button | ⬜ | Visible placeholder; always disabled for now |
 | Re-extract prompt window | ✅ | Dedicated window with failed-file list + **Re-extract** button |
 | Re-verify after re-extract | ✅ | Normal success message if all pass |
 | Still-failed hint (AV/firewall) | ✅ | `messages.verify_still_failed_after_reextract` |

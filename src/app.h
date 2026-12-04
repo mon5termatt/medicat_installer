@@ -13,6 +13,7 @@
 #include <optional>
 #include <string>
 #include <thread>
+#include <vector>
 
 namespace medicat {
 
@@ -40,6 +41,7 @@ private:
 
     void OnInstall();
     void OnVerify();
+    void OnReExtract();
     void OnApplyUpdatePack();
     void PostProgress(int percent, bool clearLog = false);
     void PostExtractProgress(int percent, const std::wstring& file = L"", bool resetLog = false,
@@ -81,6 +83,7 @@ private:
     void RunInstallThread(std::wstring drive, bool format, bool runVentoy, std::wstring pinVersion,
                           VentoyInstallOptions ventoyInstall, std::wstring packBrowse);
     void RunVerifyThread(std::wstring drive, std::wstring packBrowse = L"");
+    void RunReExtractThread(std::wstring drive, std::wstring archive, std::vector<std::wstring> failures);
     void RunApplyUpdatePackThread(std::wstring drive, std::wstring packBrowse);
 
     int RunGui();

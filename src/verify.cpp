@@ -299,6 +299,50 @@ bool WriteFailedFilesList(const std::wstring& path, const std::vector<std::wstri
     return out.good();
 }
 
+}  // namespace
+
+std::wstring RelativePathFromFailureDetail(const std::wstring& detail) {
+    const size_t pos = detail.find(L" (");
+    if (pos == std::wstring::npos) {
+        return detail;
+    }
+    return detail.substr(0, pos);
+}
+
+bool ReadFailedFilesList(const std::wstring& path, std::vector<std::wstring>& outFailureDetails) {
+    outFailureDetails.clear();
+    std::ifstream in(path, std::ios::binary);
+    if (!in) {
+        return false;
+    }
+
+    std::string content((std::istreambuf_iterator<char>(in)), std::istreambuf_iterator<char>());
+    size_t offset = 0;
+    if (content.size() >= 3 && static_cast<unsigned char>(content[0]) == 0xEF &&
+        static_cast<unsigned char>(content[1]) == 0xBB && static_cast<unsigned char>(content[2]) == 0xBF) {
+        offset = 3;
+    }
+
+    while (offset < content.size()) {
+        size_t end = content.find('\n', offset);
+        if (end == std::string::npos) {
+            end = content.size();
+        }
+        std::string line = content.substr(offset, end - offset);
+        offset = end + 1;
+        if (!line.empty() && line.back() == '\r') {
+            line.pop_back();
+        }
+        if (line.empty()) {
+            continue;
+        }
+        outFailureDetails.push_back(::medicat::Utf8ToWide(line));
+    }
+    return true;
+}
+
+namespace {
+
 void ReportProgress(const VerifyOptions& options, size_t current, size_t total, const std::wstring& file,
                     size_t& lastPercent) {
     if (!options.onProgress || total == 0) {

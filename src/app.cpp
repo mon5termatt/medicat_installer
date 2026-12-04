@@ -328,6 +328,7 @@ int App::RunGui() {
 
     gui_.SetInstallHandler([this] { OnInstall(); });
     gui_.SetVerifyHandler([this] { OnVerify(); });
+    gui_.SetReExtractHandler([this] { OnReExtract(); });
     gui_.SetApplyUpdatePackHandler([this] { OnApplyUpdatePack(); });
     gui_.SetUpdateCheckHandler([this] { StartUpdateCheck(); });
     gui_.SetApplyInstallerUpdateHandler([this](const InstallerUpdateInfo& info) { ApplyInstallerUpdate(info); });
@@ -1051,14 +1052,6 @@ App::VerificationOutcome App::VerifyDriveFiles(const std::wstring& drive, const 
 
 namespace {
 
-std::wstring RelativePathFromFailureDetail(const std::wstring& detail) {
-    const size_t pos = detail.find(L" (");
-    if (pos == std::wstring::npos) {
-        return detail;
-    }
-    return detail.substr(0, pos);
-}
-
 std::wstring ExtractDestinationFailureMessage(const ExtractResult& extract, const std::wstring& drive) {
     if (extract.driveRemoved) {
         return i18n::Tr(L"messages.drive_removed_during_operation", drive);
@@ -1334,6 +1327,85 @@ void App::OnVerify() {
     worker.detach();
 }
 
+void App::OnReExtract() {
+    if (installing_.exchange(true)) {
+        return;
+    }
+
+    if (!EnsureHelpGateAcknowledged()) {
+        installing_ = false;
+        return;
+    }
+
+    const std::wstring drive = gui_.SelectedDrive();
+    if (drive.empty()) {
+        gui_.ShowMessageDialog(i18n::Tr(L"messages.no_drive_selected"), i18n::Tr(L"titles.no_drive_selected"),
+                               MessageDialogKind::Warning);
+        installing_ = false;
+        return;
+    }
+
+    if (!gui_.MedicatOnSelectedDrive()) {
+        installing_ = false;
+        return;
+    }
+
+    if (!MeetsMinimumDriveCapacity(drive)) {
+        gui_.ShowMessageDialog(i18n::Tr(L"messages.drive_under_minimum", drive),
+                               i18n::Tr(L"titles.drive_under_minimum"), MessageDialogKind::Warning);
+        installing_ = false;
+        return;
+    }
+
+    std::vector<std::wstring> failures;
+    const std::wstring listPath = GetLogFilePath(L"failed_files.txt");
+    if (!ReadFailedFilesList(listPath, failures) || failures.empty()) {
+        gui_.ShowMessageDialog(i18n::Tr(L"messages.reextract_list_empty"), i18n::Tr(L"titles.reextract_list_empty"),
+                               MessageDialogKind::Warning);
+        installing_ = false;
+        return;
+    }
+
+    size_t parseableCount = 0;
+    for (const auto& detail : failures) {
+        if (!RelativePathFromFailureDetail(detail).empty()) {
+            ++parseableCount;
+        }
+    }
+    if (parseableCount == 0) {
+        gui_.ShowMessageDialog(i18n::Tr(L"messages.reextract_list_empty"), i18n::Tr(L"titles.reextract_list_empty"),
+                               MessageDialogKind::Warning);
+        installing_ = false;
+        return;
+    }
+
+    if (!gui_.ShowConfirmDialog(
+            i18n::Tr(L"messages.reextract_from_list_confirm", std::to_wstring(parseableCount), drive),
+            i18n::Tr(L"titles.reextract_from_list"))) {
+        installing_ = false;
+        return;
+    }
+
+    const std::wstring archive = ResolveArchivePath(cliOptions_.has_value() ? cliOptions_->archivePath : L"");
+    if (!FileExists(archive)) {
+        gui_.ShowMessageDialog(i18n::Tr(L"messages.archive_not_found", archive), i18n::Tr(L"titles.archive_not_found"),
+                               MessageDialogKind::Warning);
+        installing_ = false;
+        return;
+    }
+
+    gui_.SetBusy(true, BusyProgressMode::FileLog);
+    gui_.ClearFileLog();
+    gui_.SetProgress(0);
+    gui_.SetStatusBar(i18n::Tr(L"status.re_extracting"));
+    currentOperation_ = L"reextract";
+    MarkOperationStart();
+    log_->Info(L"Manual re-extract started on " + drive + L" (" + std::to_wstring(parseableCount) + L" files)");
+
+    std::thread worker(&App::RunReExtractThread, this, drive, archive, std::move(failures));
+    worker.detach();
+}
+
 void App::OnApplyUpdatePack() {
     if (installing_.exchange(true)) {
         return;
@@ -1423,6 +1495,46 @@ void App::RunApplyUpdatePackThread(std::wstring drive, std::wstring packBrowse) 
         log_->Error(L"Update pack apply thread crashed with an unexpected exception");
         PostDone(false, i18n::Tr(L"messages.installation_error", L"unexpected error"),
                  i18n::Tr(L"titles.installation_error"));
+    }
+}
+
+void App::RunReExtractThread(std::wstring drive, std::wstring archive, std::vector<std::wstring> failures) {
+    PostExtractProgress(0, L"", true, L"status.re_extracting");
+
+    try {
+        std::wstring reextractError;
+        const bool reextractOk = TryReExtractFailedFiles(drive, archive, failures, &reextractError);
+        if (!reextractOk) {
+            if (IsCancelRequested()) {
+                log_->Info(i18n::Tr(L"log.user_cancelled"));
+                PostDone(false, L"");
+                return;
+            }
+            const std::wstring detail = reextractError.empty() ? L"selective extract failed" : reextractError;
+            PostDone(false, i18n::Tr(L"messages.re_extraction_error", detail),
+                     i18n::Tr(L"titles.re_extraction_error"));
+            return;
+        }
+
+        const VerificationOutcome after = VerifyDriveFiles(drive, true);
+        if (IsCancelRequested() || (!after.success && after.message.empty() && after.title.empty())) {
+            log_->Info(i18n::Tr(L"log.user_cancelled"));
+            PostDone(false, L"");
+            return;
+        }
+        if (!after.success) {
+            const size_t stillFailed = after.failedFiles > 0 ? after.failedFiles : after.failures.size();
+            PostDone(false,
+                     i18n::Tr(L"messages.verify_still_failed_after_reextract", std::to_wstring(stillFailed)),
+                     i18n::Tr(L"titles.verify_still_failed_after_reextract"));
+            return;
+        }
+
+        PostDone(true, after.message, after.title);
+    } catch (...) {
+        log_->Error(L"Re-extract thread crashed with an unexpected exception");
+        PostDone(false, i18n::Tr(L"messages.re_extraction_error", L"unexpected error"),
+                 i18n::Tr(L"titles.re_extraction_error"));
     }
 }
 

@@ -118,6 +118,7 @@ public:
     int Run();
     void SetInstallHandler(InstallHandler handler);
     void SetVerifyHandler(InstallHandler handler);
+    void SetReExtractHandler(InstallHandler handler);
     void SetApplyUpdatePackHandler(InstallHandler handler);
     void SetLogHandler(std::function<void(const std::wstring&)> handler);
     void SetUpdateCheckHandler(std::function<void()> handler);
@@ -188,7 +189,14 @@ private:
     void RefreshDriveVentoyStatus(bool updateStatusBar = true);
     void ApplyVentoyStatus(VentoyStatusPayload* payload);
     void RefreshDriveVentoyControls();
-    void UpdateVerifyFilesButton();
+    void UpdateActionButtons();
+    void InitHolidaySnow();
+    void ShutdownHolidaySnow();
+    void TickHolidaySnow();
+    void LayoutHolidaySnowOverlay();
+    bool EnsureHolidaySnowBuffer(int width, int height);
+    void ReleaseHolidaySnowBuffer();
+    void PresentHolidaySnowOverlay(bool redrawFlakes);
     bool HandleDeviceChange(WPARAM wp, LPARAM lp);
     void ScheduleDriveChangeRefresh();
     void OnDebouncedDriveChange();
@@ -290,6 +298,8 @@ private:
     HWND installBtn_ = nullptr;
     std::wstring updatePackPath_;
     HWND verifyFilesBtn_ = nullptr;
+    HWND reextractBtn_ = nullptr;
+    HWND updateBtn_ = nullptr;
     HWND openLogBtn_ = nullptr;
     HWND manualInstallBtn_ = nullptr;
     HWND creditsBtn_ = nullptr;
@@ -375,6 +385,7 @@ private:
     std::wstring progressPercentText_ = L"0%";
     InstallHandler onInstall_;
     InstallHandler onVerify_;
+    InstallHandler onReExtract_;
     InstallHandler onApplyUpdatePack_;
     std::function<void(const std::wstring&)> onLog_;
     std::function<void()> onUpdateCheck_;
@@ -406,6 +417,24 @@ private:
     std::atomic<uint64_t> driveListGeneration_{0};
     std::atomic<uint64_t> ventoyStatusGeneration_{0};
     BusyProgressMode busyProgressMode_ = BusyProgressMode::None;
+
+    struct SnowFlake {
+        float x = 0.0f;
+        float y = 0.0f;
+        float speed = 1.0f;
+        float drift = 0.0f;
+        float phase = 0.0f;
+        float size = 2.0f;
+        BYTE shade = 220;
+    };
+    std::vector<SnowFlake> snowFlakes_;
+    HWND snowOverlay_ = nullptr;
+    HDC snowMemDc_ = nullptr;
+    HBITMAP snowDib_ = nullptr;
+    HBITMAP snowOldBmp_ = nullptr;
+    void* snowBits_ = nullptr;
+    int snowBufW_ = 0;
+    int snowBufH_ = 0;
 };
 
 }  // namespace medicat

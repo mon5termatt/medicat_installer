@@ -29,6 +29,7 @@ struct Brushes {
 
 bool Initialize();
 void Shutdown();
+bool IsHolidayThemeActive();
 const Palette& Colors();
 const Brushes& GetBrushes();
 HBITMAP LoadLogoBitmap(HINSTANCE instance, int maxSize = 48);

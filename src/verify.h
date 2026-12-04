@@ -78,4 +78,9 @@ bool WriteMergedMd5Manifest(const std::wstring& baseManifestPath, const std::wst
                             const std::vector<std::wstring>& removePaths, const std::wstring& outPath,
                             std::wstring& error);
 
+// failed_files.txt lines look like "relative\\path (hash mismatch)". Returns path before " (".
+std::wstring RelativePathFromFailureDetail(const std::wstring& detail);
+// Load UTF-8 (optional BOM) failed_files.txt into detail lines. Returns false if the file cannot be read.
+bool ReadFailedFilesList(const std::wstring& path, std::vector<std::wstring>& outFailureDetails);
+
 }  // namespace medicat

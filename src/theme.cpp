@@ -117,6 +117,39 @@ HBITMAP CreateHBitmapFromWicBitmap(IWICBitmapSource* source) {
 
 }  // namespace
 
+bool IsHolidayThemeActive() {
+    SYSTEMTIME local{};
+    GetLocalTime(&local);
+    // Dec 1 through Jan 1 inclusive.
+    return (local.wMonth == 12 && local.wDay >= 1) || (local.wMonth == 1 && local.wDay == 1);
+}
+
+void ApplyHolidayPaletteIfNeeded() {
+    if (!IsHolidayThemeActive()) {
+        return;
+    }
+
+    // Keep the dark base; swap teal accents for festive red / green hover.
+    g_palette.accent = RGB(196, 54, 54);
+    g_palette.accentHover = RGB(46, 140, 72);
+    g_palette.accentPressed = RGB(160, 40, 40);
+    g_palette.progressFill = RGB(196, 54, 54);
+    g_palette.border = RGB(72, 58, 58);
+}
+
+Gdiplus::Color ColorFromRef(const COLORREF color, const BYTE alpha = 255) {
+    return Gdiplus::Color(alpha, GetRValue(color), GetGValue(color), GetBValue(color));
+}
+
+int ResolveLogoResourceId(const HINSTANCE instance) {
+    if (IsHolidayThemeActive() && instance) {
+        if (FindResourceW(instance, MAKEINTRESOURCEW(IDR_LOGO_XMAS_PNG), RT_RCDATA)) {
+            return IDR_LOGO_XMAS_PNG;
+        }
+    }
+    return IDR_LOGO_PNG;
+}
+
 bool Initialize() {
     if (g_initialized) {
         return true;
@@ -128,6 +161,8 @@ bool Initialize() {
     if (Gdiplus::GdiplusStartup(&g_gdiplusToken, &gdiplusInput, nullptr) != Gdiplus::Ok) {
         return false;
     }
+
+    ApplyHolidayPaletteIfNeeded();
 
     g_brushes.window = CreateSolidBrush(g_palette.window);
     g_brushes.panel = CreateSolidBrush(g_palette.panel);
@@ -162,7 +197,7 @@ const Palette& Colors() { return g_palette; }
 const Brushes& GetBrushes() { return g_brushes; }
 
 HBITMAP LoadLogoBitmap(const HINSTANCE instance, const int maxSize) {
-    HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_LOGO_PNG), RT_RCDATA);
+    HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(ResolveLogoResourceId(instance)), RT_RCDATA);
     if (!resource) {
         return nullptr;
     }
@@ -238,7 +273,7 @@ bool PaintLogo(HDC hdc, const HINSTANCE instance, const RECT& bounds, const int 
         return false;
     }
 
-    HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(IDR_LOGO_PNG), RT_RCDATA);
+    HRSRC resource = FindResourceW(instance, MAKEINTRESOURCEW(ResolveLogoResourceId(instance)), RT_RCDATA);
     if (!resource) {
         return false;
     }
@@ -489,14 +524,14 @@ void PaintFlatButton(HDC hdc, const RECT& rc, const wchar_t* text, HFONT font, c
         textColor = Gdiplus::Color(255, 110, 112, 120);
     } else if (primary) {
         if (state == ButtonState::Pressed) {
-            fillColor = Gdiplus::Color(255, 44, 160, 142);
-            borderColor = Gdiplus::Color(255, 44, 160, 142);
+            fillColor = ColorFromRef(g_palette.accentPressed);
+            borderColor = ColorFromRef(g_palette.accentPressed);
         } else if (state == ButtonState::Hovered) {
-            fillColor = Gdiplus::Color(255, 72, 204, 182);
-            borderColor = Gdiplus::Color(255, 72, 204, 182);
+            fillColor = ColorFromRef(g_palette.accentHover);
+            borderColor = ColorFromRef(g_palette.accentHover);
         } else {
-            fillColor = Gdiplus::Color(255, 56, 189, 168);
-            borderColor = Gdiplus::Color(255, 56, 189, 168);
+            fillColor = ColorFromRef(g_palette.accent);
+            borderColor = ColorFromRef(g_palette.accent);
         }
         textColor = Gdiplus::Color(255, 18, 22, 24);
     } else {
@@ -568,8 +603,8 @@ void PaintFlatCheckbox(HDC hdc, const RECT& rc, const wchar_t* text, HFONT font,
         borderColor = Gdiplus::Color(255, 58, 58, 66);
         textColor = Gdiplus::Color(255, 110, 112, 120);
     } else if (checked) {
-        fillColor = Gdiplus::Color(255, 56, 189, 168);
-        borderColor = Gdiplus::Color(255, 56, 189, 168);
+        fillColor = ColorFromRef(g_palette.accent);
+        borderColor = ColorFromRef(g_palette.accent);
         textColor = Gdiplus::Color(255, 232, 232, 236);
     } else {
         fillColor = Gdiplus::Color(255, 44, 44, 50);

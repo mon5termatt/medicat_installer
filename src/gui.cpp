@@ -21,8 +21,10 @@
 #include <windowsx.h>
 
 #include <algorithm>
+#include <cmath>
 #include <cstring>
 #include <memory>
+#include <random>
 #include <sstream>
 #include <thread>
 
@@ -61,6 +63,7 @@ constexpr int kInstallBtnHeight = 44;
 constexpr int kInstallBtnWidth = 252;
 constexpr int kActionBtnGap = 10;
 constexpr int kVerifyBtnWidth = kContentWidth - kInstallBtnWidth - kActionBtnGap;
+constexpr int kSecondaryActionBtnWidth = (kContentWidth - kActionBtnGap) / 2;
 constexpr int kOpenLogBtnWidth = 150;
 constexpr int kProgressBarWidth = kContentWidth - kOpenLogBtnWidth - kActionBtnGap;
 constexpr int kProgressHeight = 28;
@@ -104,6 +107,7 @@ struct MainContentLayout {
     int gptY = 0;
     int updatePackY = 0;
     int installY = 0;
+    int secondaryActionY = 0;
     int progressY = 0;
     int openLogY = 0;
     int statusBarY = 0;
@@ -129,7 +133,8 @@ MainContentLayout ComputeMainContentLayout(const bool expanded, const bool archi
     const int optionsBottom =
         expanded ? (layout.updatePackY + kUpdatePackRowHeight) : (layout.advancedY + kCheckboxRowHeight);
     layout.installY = optionsBottom + kSectionGap;
-    layout.progressY = layout.installY + kInstallBtnHeight + kActionRowGap;
+    layout.secondaryActionY = layout.installY + kInstallBtnHeight + kActionRowGap;
+    layout.progressY = layout.secondaryActionY + kInstallBtnHeight + kActionRowGap;
     layout.openLogY = layout.progressY + (kProgressHeight - kOpenLogBtnHeight) / 2;
     layout.statusBarY = layout.progressY + kProgressRowHeight + 8;
     layout.manualInstallY = layout.statusBarY + kStatusBarHeight + kManualInstallGap;
@@ -221,6 +226,8 @@ constexpr int kStatusBarId = 1012;
 constexpr int kVentoySecureBootCheckId = 1013;
 constexpr int kVentoyGptCheckId = 1014;
 constexpr int kVerifyFilesBtnId = 1015;
+constexpr int kReextractBtnId = 1044;
+constexpr int kUpdateBtnId = 1045;
 // Update-pack / archive browse IDs must stay unique on the main window.
 // (1031 was previously shared by Browse Archive + Update Pack Browse, so picking a
 // split .zip.00x archive silently became the "update pack" path.)
@@ -278,17 +285,21 @@ constexpr UINT_PTR kUiRefreshTimerId = 1;
 constexpr UINT_PTR kArchiveCheckTimerId = 2;
 constexpr UINT_PTR kDriveRefreshTimerId = 3;
 constexpr UINT_PTR kUpdateCheckTimerId = 4;
+constexpr UINT_PTR kSnowTimerId = 5;
 constexpr UINT kUpdateCheckDelayMs = 500;
 constexpr UINT kUpdateCheckIntervalMs = 5 * 60 * 1000;  // 5 minutes
 constexpr UINT kUiRefreshIntervalMs = 250;
 constexpr UINT kArchiveCheckIntervalMs = 3000;
 constexpr UINT kDriveDebounceMs = 500;
+constexpr UINT kSnowIntervalMs = 33;
+constexpr int kSnowFlakeCount = 70;
 constexpr int kDownloadMirrorBtnWidth = (kContentWidth - kDownloadBtnGap) / 2;
 constexpr wchar_t kFileLogWindowClass[] = L"MedicatFileLogWindow";
 constexpr wchar_t kCreditsWindowClass[] = L"MedicatCreditsWindow";
 constexpr wchar_t kReExtractWindowClass[] = L"MedicatReExtractWindow";
 constexpr wchar_t kScrollableTextPaneClass[] = L"MedicatScrollableTextPane";
 constexpr wchar_t kMessageDialogWindowClass[] = L"MedicatMessageDialogWindow";
+constexpr wchar_t kSnowOverlayClass[] = L"MedicatSnowOverlay";
 constexpr int kMsgDialogClientWidth = 480;
 constexpr int kMsgDialogMinClientHeight = 220;
 constexpr int kMsgDialogMaxMessageHeight = 240;
@@ -863,6 +874,7 @@ struct GlowButtonState {
     bool hovered = false;
     bool pressed = false;
     bool primary = false;
+    bool comingSoon = false;
     HICON icon = nullptr;
     bool iconFullBleed = false;
 };
@@ -876,7 +888,7 @@ void PaintGlowButtonClient(const HWND hwnd, const HDC hdc, const GlowButtonState
     GetClientRect(hwnd, &rc);
 
     theme::ButtonState btnState = theme::ButtonState::Normal;
-    if (!IsWindowEnabled(hwnd)) {
+    if (!IsWindowEnabled(hwnd) || state->comingSoon) {
         btnState = theme::ButtonState::Disabled;
     } else if (state->pressed) {
         btnState = theme::ButtonState::Pressed;
@@ -894,9 +906,26 @@ void PaintGlowButtonClient(const HWND hwnd, const HDC hdc, const GlowButtonState
     }
 
     wchar_t text[256]{};
-    GetWindowTextW(hwnd, text, static_cast<int>(std::size(text)));
-    const HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+    HFONT font = reinterpret_cast<HFONT>(SendMessageW(hwnd, WM_GETFONT, 0, 0));
+    HFONT italicFont = nullptr;
+    if (state->comingSoon && state->hovered) {
+        const std::wstring soon = i18n::Tr(L"ui.update_soon");
+        wcsncpy_s(text, soon.c_str(), _TRUNCATE);
+        LOGFONTW lf{};
+        if (font && GetObjectW(font, sizeof(lf), &lf)) {
+            lf.lfItalic = TRUE;
+            italicFont = CreateFontIndirectW(&lf);
+            if (italicFont) {
+                font = italicFont;
+            }
+        }
+    } else {
+        GetWindowTextW(hwnd, text, static_cast<int>(std::size(text)));
+    }
     theme::PaintFlatButton(hdc, rc, text, font, style, btnState);
+    if (italicFont) {
+        DeleteObject(italicFont);
+    }
 }
 
 LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp, const LPARAM lp) {
@@ -927,7 +956,7 @@ LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp
             }
             return 0;
         case WM_LBUTTONDOWN:
-            if (IsWindowEnabled(hwnd)) {
+            if (IsWindowEnabled(hwnd) && !state->comingSoon) {
                 state->pressed = true;
                 SetCapture(hwnd);
                 if (!state->iconFullBleed) {
@@ -944,7 +973,7 @@ LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp
             if (!state->iconFullBleed) {
                 InvalidateRect(hwnd, nullptr, FALSE);
             }
-            if (wasPressed && IsWindowEnabled(hwnd)) {
+            if (wasPressed && IsWindowEnabled(hwnd) && !state->comingSoon) {
                 POINT pt{GET_X_LPARAM(lp), GET_Y_LPARAM(lp)};
                 RECT rc{};
                 GetClientRect(hwnd, &rc);
@@ -957,7 +986,7 @@ LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp
             return 0;
         }
         case WM_KEYDOWN:
-            if ((wp == VK_SPACE || wp == VK_RETURN) && IsWindowEnabled(hwnd)) {
+            if ((wp == VK_SPACE || wp == VK_RETURN) && IsWindowEnabled(hwnd) && !state->comingSoon) {
                 state->pressed = true;
                 if (!state->iconFullBleed) {
                     InvalidateRect(hwnd, nullptr, FALSE);
@@ -971,7 +1000,7 @@ LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp
                 if (!state->iconFullBleed) {
                     InvalidateRect(hwnd, nullptr, FALSE);
                 }
-                if (IsWindowEnabled(hwnd)) {
+                if (IsWindowEnabled(hwnd) && !state->comingSoon) {
                     const int id = GetDlgCtrlID(hwnd);
                     SendMessageW(GetParent(hwnd), WM_COMMAND, MAKEWPARAM(id, BN_CLICKED),
                                  reinterpret_cast<LPARAM>(hwnd));
@@ -984,7 +1013,7 @@ LRESULT CALLBACK GlowButtonProc(const HWND hwnd, const UINT msg, const WPARAM wp
         case WM_CAPTURECHANGED:
             return 0;
         case WM_SETCURSOR:
-            if (LOWORD(lp) == HTCLIENT && IsWindowEnabled(hwnd)) {
+            if (LOWORD(lp) == HTCLIENT && IsWindowEnabled(hwnd) && !state->comingSoon) {
                 SetCursor(LoadCursor(nullptr, IDC_HAND));
                 return TRUE;
             }
@@ -1036,6 +1065,19 @@ void SubclassGlowButton(HWND hwnd, const bool primary) {
     state->original = reinterpret_cast<WNDPROC>(SetWindowLongPtrW(
         hwnd, GWLP_WNDPROC, reinterpret_cast<LONG_PTR>(GlowButtonProc)));
     SetPropW(hwnd, L"MedicatGlowBtn", state);
+}
+
+void SetGlowButtonComingSoon(const HWND hwnd, const bool comingSoon) {
+    auto* state = reinterpret_cast<GlowButtonState*>(GetPropW(hwnd, L"MedicatGlowBtn"));
+    if (!state) {
+        return;
+    }
+    if (state->comingSoon == comingSoon) {
+        return;
+    }
+    state->comingSoon = comingSoon;
+    state->pressed = false;
+    InvalidateRect(hwnd, nullptr, FALSE);
 }
 
 void SetGlowButtonPrimary(const HWND hwnd, const bool primary) {
@@ -1152,6 +1194,35 @@ void SubclassFlatCheckbox(const HWND hwnd) {
     SetPropW(hwnd, L"MedicatFlatCheck", state);
 }
 
+LRESULT CALLBACK SnowOverlayProc(const HWND hwnd, const UINT msg, const WPARAM wp, const LPARAM lp) {
+    switch (msg) {
+        case WM_NCHITTEST:
+            return HTTRANSPARENT;
+        case WM_PAINT: {
+            PAINTSTRUCT ps{};
+            BeginPaint(hwnd, &ps);
+            EndPaint(hwnd, &ps);
+            return 0;
+        }
+        case WM_ERASEBKGND:
+            return 1;
+        default:
+            break;
+    }
+    return DefWindowProcW(hwnd, msg, wp, lp);
+}
+
+bool RegisterSnowOverlayClass(const HINSTANCE instance) {
+    WNDCLASSEXW wc{};
+    wc.cbSize = sizeof(wc);
+    wc.lpfnWndProc = SnowOverlayProc;
+    wc.hInstance = instance;
+    wc.hCursor = LoadCursor(nullptr, IDC_ARROW);
+    wc.hbrBackground = nullptr;
+    wc.lpszClassName = kSnowOverlayClass;
+    return RegisterClassExW(&wc) != 0 || GetLastError() == ERROR_CLASS_ALREADY_EXISTS;
+}
+
 }  // namespace
 
 LRESULT CALLBACK Gui::ProgressBarProc(const HWND hwnd, const UINT msg, const WPARAM wp, const LPARAM lp) {
@@ -1228,6 +1299,7 @@ bool Gui::Create(HINSTANCE instance) {
     RegisterClassExW(&reExtractWc);
 
     RegisterScrollableTextPaneClass(instance);
+    RegisterSnowOverlayClass(instance);
 
     WNDCLASSEXW messageDialogWc{};
     messageDialogWc.cbSize = sizeof(messageDialogWc);
@@ -1249,7 +1321,11 @@ bool Gui::Create(HINSTANCE instance) {
     helpGateWc.lpszClassName = kHelpGateWindowClass;
     RegisterClassExW(&helpGateWc);
 
-    const std::wstring windowTitle = i18n::Tr(L"ui.form_title", InstallerVersionWide());
+    const std::wstring windowTitle =
+        i18n::Tr(theme::IsHolidayThemeActive() ? L"ui.form_title_holiday" : L"ui.form_title",
+                 InstallerVersionWide());
+    // No WS_CLIPCHILDREN: holiday snow is painted on the parent and must show through
+    // transparent labels/checkbox padding behind the opaque controls.
     hwnd_ = CreateWindowExW(
         0, cls, windowTitle.c_str(),
         WS_OVERLAPPED | WS_CAPTION | WS_SYSMENU | WS_MINIMIZEBOX,
@@ -1273,6 +1349,8 @@ int Gui::Run() {
 void Gui::SetInstallHandler(InstallHandler handler) { onInstall_ = std::move(handler); }
 
 void Gui::SetVerifyHandler(InstallHandler handler) { onVerify_ = std::move(handler); }
+
+void Gui::SetReExtractHandler(InstallHandler handler) { onReExtract_ = std::move(handler); }
 
 void Gui::SetApplyUpdatePackHandler(InstallHandler handler) { onApplyUpdatePack_ = std::move(handler); }
 
@@ -1453,7 +1531,7 @@ void Gui::SetBusy(const bool busy, const BusyProgressMode progressMode) {
         busyProgressMode_ = progressMode;
         EnableWindow(pinVentoyCheck_, FALSE);
         EnableWindow(ventoyVersionCombo_, FALSE);
-        UpdateVerifyFilesButton();
+        UpdateActionButtons();
         if (progressMode == BusyProgressMode::FileLog || progressMode == BusyProgressMode::Verify) {
             SelectFileLogTab(TabFromBusyMode());
             OpenFileLogWindow();
@@ -1472,7 +1550,7 @@ void Gui::SetBusy(const bool busy, const BusyProgressMode progressMode) {
             fileLogActiveTab_ = FileLogTab::Installer;
             RefreshFileLogWindowTitle();
         }
-        UpdateVerifyFilesButton();
+        UpdateActionButtons();
         if (pendingDriveRefresh_) {
             pendingDriveRefresh_ = false;
             RefreshDrives(true);
@@ -4236,6 +4314,15 @@ void Gui::LayoutMainContent() {
         SetWindowPos(verifyFilesBtn_, nullptr, verifyBtnX, layout.installY, kVerifyBtnWidth, kInstallBtnHeight,
                      SWP_NOZORDER | SWP_NOACTIVATE);
     }
+    if (reextractBtn_ && IsWindow(reextractBtn_)) {
+        SetWindowPos(reextractBtn_, nullptr, contentLeft, layout.secondaryActionY, kSecondaryActionBtnWidth,
+                     kInstallBtnHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    if (updateBtn_ && IsWindow(updateBtn_)) {
+        SetWindowPos(updateBtn_, nullptr, contentLeft + kSecondaryActionBtnWidth + kActionBtnGap,
+                     layout.secondaryActionY, kSecondaryActionBtnWidth, kInstallBtnHeight, SWP_NOZORDER | SWP_NOACTIVATE);
+    }
+    UpdateActionButtons();
     if (progressBar_ && IsWindow(progressBar_)) {
         SetWindowPos(progressBar_, nullptr, contentLeft, layout.progressY, progressBarWidth, kProgressHeight,
                      SWP_NOZORDER | SWP_NOACTIVATE);
@@ -4302,6 +4389,7 @@ void Gui::LayoutMainContent() {
     }
 
     LayoutHeader();
+    LayoutHolidaySnowOverlay();
 }
 
 LRESULT CALLBACK Gui::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
@@ -4363,11 +4451,18 @@ LRESULT CALLBACK Gui::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
                     self->onUpdateCheck_();
                 }
                 SetTimer(hwnd, kUpdateCheckTimerId, kUpdateCheckIntervalMs, nullptr);
+            } else if (wp == kSnowTimerId) {
+                self->TickHolidaySnow();
             }
             return 0;
         case WM_SIZE:
             self->LayoutHeader();
+            self->LayoutHolidaySnowOverlay();
             return 0;
+        case WM_MOVE:
+        case WM_MOVING:
+            self->LayoutHolidaySnowOverlay();
+            break;
         case WM_LBUTTONUP:
             if ((GetKeyState(VK_SHIFT) & 0x8000) != 0) {
                 const int x = GET_X_LPARAM(lp);
@@ -4500,6 +4595,8 @@ LRESULT CALLBACK Gui::WndProc(HWND hwnd, UINT msg, WPARAM wp, LPARAM lp) {
             KillTimer(hwnd, kArchiveCheckTimerId);
             KillTimer(hwnd, kDriveRefreshTimerId);
             KillTimer(hwnd, kUpdateCheckTimerId);
+            KillTimer(hwnd, kSnowTimerId);
+            self->ShutdownHolidaySnow();
             if (self->fileLogWindow_ && IsWindow(self->fileLogWindow_)) {
                 DestroyWindow(self->fileLogWindow_);
             }
@@ -4706,7 +4803,19 @@ void Gui::OnCreate(HWND hwnd) {
         WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
         kMargin + kInstallBtnWidth + kActionBtnGap, initialLayout.installY, kVerifyBtnWidth, kInstallBtnHeight, hwnd,
         reinterpret_cast<HMENU>(static_cast<INT_PTR>(kVerifyFilesBtnId)), instance_, nullptr);
-    UpdateVerifyFilesButton();
+
+    reextractBtn_ = CreateWindowW(
+        L"BUTTON", i18n::Tr(L"ui.reextract_button").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+        kMargin, initialLayout.secondaryActionY, kSecondaryActionBtnWidth, kInstallBtnHeight, hwnd,
+        reinterpret_cast<HMENU>(static_cast<INT_PTR>(kReextractBtnId)), instance_, nullptr);
+
+    updateBtn_ = CreateWindowW(
+        L"BUTTON", i18n::Tr(L"ui.update_button").c_str(),
+        WS_CHILD | WS_VISIBLE | BS_PUSHBUTTON | WS_TABSTOP,
+        kMargin + kSecondaryActionBtnWidth + kActionBtnGap, initialLayout.secondaryActionY, kSecondaryActionBtnWidth,
+        kInstallBtnHeight, hwnd, reinterpret_cast<HMENU>(static_cast<INT_PTR>(kUpdateBtnId)), instance_, nullptr);
+    UpdateActionButtons();
 
     progressBar_ = CreateWindowW(
         PROGRESS_CLASSW, nullptr,
@@ -4768,8 +4877,8 @@ void Gui::OnCreate(HWND hwnd) {
           browseArchiveBtn_, driveLabel_, driveCombo_, showAllDrivesCheck_, formatCheck_, ventoyActionCheck_,
           advancedCheck_, releaseVersionLabel_, releaseVersionCombo_, pinVentoyCheck_, ventoySecureBootCheck_,
           ventoyGptCheck_, ventoyVersionCombo_, updatePackLabel_, updatePackEdit_, updatePackBrowseBtn_,
-          updatePackClearBtn_, updatePackApplyBtn_, installBtn_, verifyFilesBtn_, openLogBtn_, manualInstallBtn_,
-          creditsBtn_, discordFooterBtn_, feedbackBtn_, progressBar_, statusBar_}) {
+          updatePackClearBtn_, updatePackApplyBtn_, installBtn_, verifyFilesBtn_, reextractBtn_, updateBtn_, openLogBtn_,
+          manualInstallBtn_, creditsBtn_, discordFooterBtn_, feedbackBtn_, progressBar_, statusBar_}) {
         if (child && IsWindow(child)) {
             SendMessageW(child, WM_SETFONT, reinterpret_cast<WPARAM>(uiFont), TRUE);
         }
@@ -4783,6 +4892,8 @@ void Gui::OnCreate(HWND hwnd) {
 
     SubclassGlowButton(installBtn_, true);
     SubclassGlowButton(verifyFilesBtn_, false);
+    SubclassGlowButton(reextractBtn_, false);
+    SubclassGlowButton(updateBtn_, false);
     SubclassGlowButton(openLogBtn_, false);
     SubclassGlowButton(manualInstallBtn_, false);
     SubclassGlowButton(creditsBtn_, false);
@@ -4812,6 +4923,226 @@ void Gui::OnCreate(HWND hwnd) {
     LayoutMainContent();
     SetTimer(hwnd_, kArchiveCheckTimerId, kArchiveCheckIntervalMs, nullptr);
     RefreshTranslatedUi();
+    InitHolidaySnow();
+}
+
+void Gui::ReleaseHolidaySnowBuffer() {
+    if (snowMemDc_) {
+        if (snowOldBmp_) {
+            SelectObject(snowMemDc_, snowOldBmp_);
+            snowOldBmp_ = nullptr;
+        }
+        DeleteDC(snowMemDc_);
+        snowMemDc_ = nullptr;
+    }
+    if (snowDib_) {
+        DeleteObject(snowDib_);
+        snowDib_ = nullptr;
+    }
+    snowBits_ = nullptr;
+    snowBufW_ = 0;
+    snowBufH_ = 0;
+}
+
+void Gui::ShutdownHolidaySnow() {
+    KillTimer(hwnd_, kSnowTimerId);
+    if (snowOverlay_ && IsWindow(snowOverlay_)) {
+        DestroyWindow(snowOverlay_);
+    }
+    snowOverlay_ = nullptr;
+    snowFlakes_.clear();
+    ReleaseHolidaySnowBuffer();
+}
+
+bool Gui::EnsureHolidaySnowBuffer(const int width, const int height) {
+    if (width <= 0 || height <= 0) {
+        return false;
+    }
+    if (snowMemDc_ && snowDib_ && snowBits_ && snowBufW_ == width && snowBufH_ == height) {
+        return true;
+    }
+
+    ReleaseHolidaySnowBuffer();
+
+    BITMAPINFO bmi{};
+    bmi.bmiHeader.biSize = sizeof(BITMAPINFOHEADER);
+    bmi.bmiHeader.biWidth = width;
+    bmi.bmiHeader.biHeight = -height;
+    bmi.bmiHeader.biPlanes = 1;
+    bmi.bmiHeader.biBitCount = 32;
+    bmi.bmiHeader.biCompression = BI_RGB;
+
+    HDC screenDc = GetDC(nullptr);
+    snowDib_ = CreateDIBSection(screenDc, &bmi, DIB_RGB_COLORS, &snowBits_, nullptr, 0);
+    snowMemDc_ = CreateCompatibleDC(screenDc);
+    ReleaseDC(nullptr, screenDc);
+
+    if (!snowDib_ || !snowBits_ || !snowMemDc_) {
+        ReleaseHolidaySnowBuffer();
+        return false;
+    }
+
+    snowOldBmp_ = reinterpret_cast<HBITMAP>(SelectObject(snowMemDc_, snowDib_));
+    snowBufW_ = width;
+    snowBufH_ = height;
+    return true;
+}
+
+void Gui::InitHolidaySnow() {
+    ShutdownHolidaySnow();
+    if (!hwnd_ || !theme::IsHolidayThemeActive()) {
+        return;
+    }
+
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    const int width = std::max(1L, rc.right - rc.left);
+    const int height = std::max(1L, rc.bottom - rc.top);
+    if (!EnsureHolidaySnowBuffer(width, height)) {
+        return;
+    }
+
+    POINT origin{0, 0};
+    ClientToScreen(hwnd_, &origin);
+
+    // Owned popup layered window is more reliable than a layered WS_CHILD.
+    snowOverlay_ = CreateWindowExW(
+        WS_EX_LAYERED | WS_EX_TRANSPARENT | WS_EX_TOOLWINDOW | WS_EX_NOACTIVATE, kSnowOverlayClass, L"",
+        WS_POPUP | WS_VISIBLE, origin.x, origin.y, width, height, hwnd_, nullptr, instance_, nullptr);
+    if (!snowOverlay_) {
+        ReleaseHolidaySnowBuffer();
+        return;
+    }
+
+    std::mt19937 rng{std::random_device{}()};
+    std::uniform_real_distribution<float> xDist(0.0f, static_cast<float>(width));
+    std::uniform_real_distribution<float> yDist(0.0f, static_cast<float>(height));
+    std::uniform_real_distribution<float> speedDist(0.7f, 2.4f);
+    std::uniform_real_distribution<float> driftDist(0.2f, 1.1f);
+    std::uniform_real_distribution<float> phaseDist(0.0f, 6.28318f);
+    std::uniform_real_distribution<float> sizeDist(1.6f, 4.0f);
+    std::uniform_int_distribution<int> shadeDist(150, 230);
+
+    snowFlakes_.resize(static_cast<size_t>(kSnowFlakeCount));
+    for (auto& flake : snowFlakes_) {
+        flake.x = xDist(rng);
+        flake.y = yDist(rng);
+        flake.speed = speedDist(rng);
+        flake.drift = driftDist(rng);
+        flake.phase = phaseDist(rng);
+        flake.size = sizeDist(rng);
+        flake.shade = static_cast<BYTE>(shadeDist(rng));
+    }
+
+    PresentHolidaySnowOverlay(true);
+    SetTimer(hwnd_, kSnowTimerId, kSnowIntervalMs, nullptr);
+}
+
+void Gui::LayoutHolidaySnowOverlay() {
+    if (!hwnd_ || !snowOverlay_ || !IsWindow(snowOverlay_)) {
+        return;
+    }
+
+    RECT rc{};
+    GetClientRect(hwnd_, &rc);
+    const int width = std::max(1L, rc.right - rc.left);
+    const int height = std::max(1L, rc.bottom - rc.top);
+    const bool resized = width != snowBufW_ || height != snowBufH_;
+    if (resized && !EnsureHolidaySnowBuffer(width, height)) {
+        return;
+    }
+
+    PresentHolidaySnowOverlay(resized);
+}
+
+void Gui::TickHolidaySnow() {
+    if (!hwnd_ || snowFlakes_.empty() || !snowOverlay_ || !IsWindow(snowOverlay_) || snowBufW_ <= 0 ||
+        snowBufH_ <= 0) {
+        return;
+    }
+
+    const float width = static_cast<float>(snowBufW_);
+    const float height = static_cast<float>(snowBufH_);
+
+    for (auto& flake : snowFlakes_) {
+        flake.phase += 0.045f * flake.drift;
+        flake.y += flake.speed;
+        flake.x += std::sinf(flake.phase) * flake.drift * 0.55f;
+        if (flake.y - flake.size > height) {
+            flake.y = -flake.size - 2.0f;
+            flake.x += width * 0.37f;
+            flake.x -= width * std::floor(flake.x / width);
+            if (flake.x < 0.0f) {
+                flake.x += width;
+            }
+        }
+        if (flake.x < -4.0f) {
+            flake.x = width + 2.0f;
+        } else if (flake.x > width + 4.0f) {
+            flake.x = -2.0f;
+        }
+    }
+
+    PresentHolidaySnowOverlay(true);
+}
+
+void Gui::PresentHolidaySnowOverlay(const bool redrawFlakes) {
+    if (!snowOverlay_ || !IsWindow(snowOverlay_) || !snowMemDc_ || !snowBits_ || snowBufW_ <= 0 ||
+        snowBufH_ <= 0) {
+        return;
+    }
+
+    const int width = snowBufW_;
+    const int height = snowBufH_;
+
+    if (redrawFlakes) {
+        auto* pixels = static_cast<BYTE*>(snowBits_);
+        memset(pixels, 0, static_cast<size_t>(width) * static_cast<size_t>(height) * 4u);
+
+        for (const auto& flake : snowFlakes_) {
+            const int radius = std::max(1, static_cast<int>(flake.size * 0.5f + 0.5f));
+            const int radiusSq = radius * radius;
+            const int cx = static_cast<int>(flake.x + 0.5f);
+            const int cy = static_cast<int>(flake.y + 0.5f);
+            const int minX = std::max(0, cx - radius);
+            const int maxX = std::min(width - 1, cx + radius);
+            const int minY = std::max(0, cy - radius);
+            const int maxY = std::min(height - 1, cy + radius);
+            const BYTE alpha = flake.shade;
+
+            for (int y = minY; y <= maxY; ++y) {
+                const int dy = y - cy;
+                const int dySq = dy * dy;
+                BYTE* row = pixels + (static_cast<size_t>(y) * static_cast<size_t>(width) +
+                                      static_cast<size_t>(minX)) *
+                                         4u;
+                for (int x = minX; x <= maxX; ++x, row += 4) {
+                    const int dx = x - cx;
+                    if (dx * dx + dySq > radiusSq) {
+                        continue;
+                    }
+                    // Buffer was cleared; direct premultiplied white write (overlap = last flake wins).
+                    row[0] = alpha;
+                    row[1] = alpha;
+                    row[2] = alpha;
+                    row[3] = alpha;
+                }
+            }
+        }
+    }
+
+    HDC screenDc = GetDC(nullptr);
+    POINT ptSrc{0, 0};
+    SIZE size{width, height};
+    POINT ptDst{0, 0};
+    ClientToScreen(hwnd_, &ptDst);
+
+    BLENDFUNCTION blend{};
+    blend.BlendOp = AC_SRC_OVER;
+    blend.SourceConstantAlpha = 255;
+    blend.AlphaFormat = AC_SRC_ALPHA;
+    UpdateLayeredWindow(snowOverlay_, screenDc, &ptDst, &size, snowMemDc_, &ptSrc, 0, &blend, ULW_ALPHA);
+    ReleaseDC(nullptr, screenDc);
 }
 
 void Gui::OnCommand(WPARAM wp, LPARAM lp) {
@@ -4876,6 +5207,10 @@ void Gui::OnCommand(WPARAM wp, LPARAM lp) {
     }
     if (id == kVerifyFilesBtnId && onVerify_) {
         onVerify_();
+        return;
+    }
+    if (id == kReextractBtnId && onReExtract_) {
+        onReExtract_();
         return;
     }
     if (id == kOpenLogBtnId) {
@@ -5209,6 +5544,12 @@ void Gui::RefreshTranslatedUi() {
     if (verifyFilesBtn_ && IsWindow(verifyFilesBtn_)) {
         SetWindowTextW(verifyFilesBtn_, i18n::Tr(L"ui.check_files_button").c_str());
     }
+    if (reextractBtn_ && IsWindow(reextractBtn_)) {
+        SetWindowTextW(reextractBtn_, i18n::Tr(L"ui.reextract_button").c_str());
+    }
+    if (updateBtn_ && IsWindow(updateBtn_)) {
+        SetWindowTextW(updateBtn_, i18n::Tr(L"ui.update_button").c_str());
+    }
     if (openLogBtn_ && IsWindow(openLogBtn_)) {
         SetWindowTextW(openLogBtn_, i18n::Tr(L"ui.open_file_log_button").c_str());
     }
@@ -5485,7 +5826,7 @@ void Gui::RefreshDriveVentoyStatus(const bool updateStatusBar) {
         hasLastMedicatLog_ = false;
         ventoyOnDrive_ = false;
         medicatOnDrive_ = false;
-        UpdateVerifyFilesButton();
+        UpdateActionButtons();
 
         if (drive != lastVentoyControlDrive_) {
             lastVentoyControlDrive_ = drive;
@@ -5493,14 +5834,15 @@ void Gui::RefreshDriveVentoyStatus(const bool updateStatusBar) {
         }
 
         if (updateStatusBar) {
-            SetStatusBar(i18n::Tr(L"status.status_ready"));
+            SetStatusBar(i18n::Tr(theme::IsHolidayThemeActive() ? L"status.status_ready_holiday"
+                                                                : L"status.status_ready"));
         }
         return;
     }
 
     // Disable verify until the async presence check finishes for this drive.
     medicatOnDrive_ = false;
-    UpdateVerifyFilesButton();
+    UpdateActionButtons();
 
     const uint64_t generation = ++ventoyStatusGeneration_;
     const HWND hwnd = hwnd_;
@@ -5532,7 +5874,7 @@ void Gui::ApplyVentoyStatus(VentoyStatusPayload* payload) {
     LogMedicatPresence(payload->drive, payload->medicatPresence);
     ventoyOnDrive_ = payload->detection.installed;
     medicatOnDrive_ = payload->medicatPresence.likelyInstalled;
-    UpdateVerifyFilesButton();
+    UpdateActionButtons();
 
     if (payload->drive != lastVentoyControlDrive_) {
         lastVentoyControlDrive_ = payload->drive;
@@ -5550,12 +5892,32 @@ void Gui::ApplyVentoyStatus(VentoyStatusPayload* payload) {
     }
 }
 
-void Gui::UpdateVerifyFilesButton() {
-    if (!verifyFilesBtn_ || !IsWindow(verifyFilesBtn_)) {
-        return;
-    }
+void Gui::UpdateActionButtons() {
     const bool busy = busyProgressMode_ != BusyProgressMode::None;
-    EnableWindow(verifyFilesBtn_, !busy && medicatOnDrive_);
+    if (verifyFilesBtn_ && IsWindow(verifyFilesBtn_)) {
+        EnableWindow(verifyFilesBtn_, !busy && medicatOnDrive_);
+    }
+
+    bool hasFailedList = false;
+    if (!busy && medicatOnDrive_ && !archiveMissing_ && !SelectedDrive().empty()) {
+        std::vector<std::wstring> failures;
+        if (ReadFailedFilesList(GetLogFilePath(L"failed_files.txt"), failures)) {
+            for (const auto& detail : failures) {
+                if (!RelativePathFromFailureDetail(detail).empty()) {
+                    hasFailedList = true;
+                    break;
+                }
+            }
+        }
+    }
+    if (reextractBtn_ && IsWindow(reextractBtn_)) {
+        EnableWindow(reextractBtn_, hasFailedList);
+    }
+    if (updateBtn_ && IsWindow(updateBtn_)) {
+        // Stay mouse-interactive so hover can show italic "soon"; clicks are ignored.
+        EnableWindow(updateBtn_, !busy);
+        SetGlowButtonComingSoon(updateBtn_, true);
+    }
 }
 
 void Gui::RefreshDriveVentoyControls() {
