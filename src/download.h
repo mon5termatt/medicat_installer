@@ -9,7 +9,8 @@ namespace medicat {
 void SetAria2cPath(const std::wstring& path);
 
 bool HttpGet(const std::wstring& url, std::wstring& body, std::wstring& error);
-int HttpPostJson(const std::wstring& url, const std::string& jsonBody, const std::wstring& bearerToken,
+// signingKey is the ingest secret: it is used to HMAC-sign the request and is never sent on the wire.
+int HttpPostJson(const std::wstring& url, const std::string& jsonBody, const std::wstring& signingKey,
                  std::wstring& error);
 
 struct HttpMultipartResult {
@@ -19,7 +20,7 @@ struct HttpMultipartResult {
     std::wstring error;
 };
 
-HttpMultipartResult HttpPostMultipartUpload(const std::wstring& url, const std::wstring& bearerToken,
+HttpMultipartResult HttpPostMultipartUpload(const std::wstring& url, const std::wstring& signingKey,
                                             const std::wstring& sessionId, const std::string& manifestJson,
                                             const std::wstring& zipPath);
 bool HttpDownloadFile(const std::wstring& url, const std::wstring& outputPath, std::wstring& error);

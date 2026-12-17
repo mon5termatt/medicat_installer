@@ -452,7 +452,7 @@ void PostSessionReportOnce(const SessionReportRequest& request, const SessionRep
     }
 
     if (status == 401) {
-        LogTelemetry(logLine, L"Session report rejected — ingest token unauthorized (HTTP 401)", true);
+        LogTelemetry(logLine, L"Session report rejected — request signature rejected (HTTP 401)", true);
         return;
     }
 

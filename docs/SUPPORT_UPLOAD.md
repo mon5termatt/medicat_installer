@@ -298,7 +298,7 @@ Staff: lookup by keyword or `session_id`; Discord bot `/medicat-logs MEDICAT-A7X
 |-------|--------|--------|
 | Per IP / hour | 60 sessions | 10 uploads |
 | Max body | 4 KB JSON | 10 MB zip |
-| Auth | Public ingest key | Same key |
+| Auth | HMAC-signed request (secret never sent) | Same scheme |
 | HTTPS | Required | Required |
 
 Tier A: no PII → lower privacy risk; still allow opt-out.  

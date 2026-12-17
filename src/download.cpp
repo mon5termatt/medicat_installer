@@ -4,10 +4,13 @@
 #include "util.h"
 
 #include <windows.h>
+#include <bcrypt.h>
 #include <winhttp.h>
 #include <winioctl.h>
 
+#include <cstdint>
 #include <cstdlib>
+#include <ctime>
 #include <fstream>
 #include <functional>
 #include <sstream>
@@ -15,10 +18,63 @@
 #include <vector>
 
 #pragma comment(lib, "winhttp.lib")
+#pragma comment(lib, "bcrypt.lib")
 
 namespace medicat {
 
 namespace {
+
+// HMAC-SHA256 over "<timestamp>\n<method>\n<path>\n" + body, hex encoded. Returns empty on failure.
+std::wstring ComputeIngestSignatureHex(const std::string& key, const std::string& prefix, const char* body,
+                                       size_t bodyLen) {
+    BCRYPT_ALG_HANDLE alg = nullptr;
+    if (BCryptOpenAlgorithmProvider(&alg, BCRYPT_SHA256_ALGORITHM, nullptr, BCRYPT_ALG_HANDLE_HMAC_FLAG) != 0) {
+        return L"";
+    }
+    BCRYPT_HASH_HANDLE hash = nullptr;
+    std::wstring hex;
+    if (BCryptCreateHash(alg, &hash, nullptr, 0, reinterpret_cast<PUCHAR>(const_cast<char*>(key.data())),
+                         static_cast<ULONG>(key.size()), 0) == 0) {
+        bool ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(prefix.data())),
+                                 static_cast<ULONG>(prefix.size()), 0) == 0;
+        // Hash body in chunks (multipart bundles can be several MiB).
+        constexpr size_t kChunk = 1u << 20;
+        for (size_t off = 0; ok && off < bodyLen; off += kChunk) {
+            const size_t n = (bodyLen - off) < kChunk ? (bodyLen - off) : kChunk;
+            ok = BCryptHashData(hash, reinterpret_cast<PUCHAR>(const_cast<char*>(body + off)),
+                                static_cast<ULONG>(n), 0) == 0;
+        }
+        UCHAR digest[32]{};
+        if (ok && BCryptFinishHash(hash, digest, sizeof(digest), 0) == 0) {
+            static const wchar_t kHex[] = L"0123456789abcdef";
+            for (const UCHAR b : digest) {
+                hex.push_back(kHex[b >> 4]);
+                hex.push_back(kHex[b & 0x0F]);
+            }
+        }
+        BCryptDestroyHash(hash);
+    }
+    BCryptCloseAlgorithmProvider(alg, 0);
+    return hex;
+}
+
+// The ingest secret is never sent on the wire (a captured request, e.g. from a sandbox, cannot reveal it).
+// Instead each request carries a timestamp and an HMAC of the request, which the server verifies.
+bool AddIngestSignatureHeaders(HINTERNET request, const std::wstring& signingKey, const std::wstring& urlPath,
+                               const char* body, size_t bodyLen) {
+    const std::string key = WideToUtf8(signingKey);
+    const std::string timestamp = std::to_string(static_cast<long long>(std::time(nullptr)));
+    const std::string prefix = timestamp + "\nPOST\n" + WideToUtf8(urlPath) + "\n";
+    const std::wstring signature = ComputeIngestSignatureHex(key, prefix, body, bodyLen);
+    if (signature.empty()) {
+        return false;
+    }
+    const std::wstring tsHeader = L"X-Medicat-Timestamp: " + Utf8ToWide(timestamp);
+    const std::wstring sigHeader = L"X-Medicat-Signature: " + signature;
+    WinHttpAddRequestHeaders(request, tsHeader.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
+    WinHttpAddRequestHeaders(request, sigHeader.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
+    return true;
+}
 
 struct UrlParts {
     bool https = true;
@@ -371,7 +427,7 @@ std::wstring BytesToWide(const std::vector<BYTE>& bytes) {
     return out;
 }
 
-int HttpPostJsonInternal(const std::wstring& url, const std::string& jsonBody, const std::wstring& bearerToken,
+int HttpPostJsonInternal(const std::wstring& url, const std::string& jsonBody, const std::wstring& signingKey,
                          std::wstring& error) {
     error.clear();
     UrlParts parts;
@@ -409,9 +465,12 @@ int HttpPostJsonInternal(const std::wstring& url, const std::string& jsonBody, c
         return 0;
     }
 
-    const std::wstring authHeader = L"Authorization: Bearer " + bearerToken;
+    if (!AddIngestSignatureHeaders(request, signingKey, parts.path, jsonBody.data(), jsonBody.size())) {
+        error = L"Could not sign request";
+        CloseHttpHandles(request, connect, session);
+        return 0;
+    }
     const std::wstring contentType = L"Content-Type: application/json";
-    WinHttpAddRequestHeaders(request, authHeader.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
     WinHttpAddRequestHeaders(request, contentType.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
 
     const BOOL sent = WinHttpSendRequest(
@@ -932,9 +991,9 @@ void SetAria2cPath(const std::wstring& path) {
     g_aria2cPath = path;
 }
 
-int HttpPostJson(const std::wstring& url, const std::string& jsonBody, const std::wstring& bearerToken,
+int HttpPostJson(const std::wstring& url, const std::string& jsonBody, const std::wstring& signingKey,
                  std::wstring& error) {
-    return HttpPostJsonInternal(url, jsonBody, bearerToken, error);
+    return HttpPostJsonInternal(url, jsonBody, signingKey, error);
 }
 
 std::wstring ExtractJsonStringField(const std::string& json, const char* field) {
@@ -959,7 +1018,7 @@ std::wstring ExtractJsonStringField(const std::string& json, const char* field) 
     return wide;
 }
 
-HttpMultipartResult HttpPostMultipartUpload(const std::wstring& url, const std::wstring& bearerToken,
+HttpMultipartResult HttpPostMultipartUpload(const std::wstring& url, const std::wstring& signingKey,
                                             const std::wstring& sessionId, const std::string& manifestJson,
                                             const std::wstring& zipPath) {
     HttpMultipartResult result;
@@ -1036,9 +1095,12 @@ HttpMultipartResult HttpPostMultipartUpload(const std::wstring& url, const std::
         return result;
     }
 
-    const std::wstring authHeader = L"Authorization: Bearer " + bearerToken;
+    if (!AddIngestSignatureHeaders(request, signingKey, parts.path, payload.data(), payload.size())) {
+        result.error = L"Could not sign request";
+        CloseHttpHandles(request, connect, session);
+        return result;
+    }
     const std::wstring contentType = L"Content-Type: multipart/form-data; boundary=----MedicatFormBoundary9f2c1a7e";
-    WinHttpAddRequestHeaders(request, authHeader.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
     WinHttpAddRequestHeaders(request, contentType.c_str(), static_cast<DWORD>(-1), WINHTTP_ADDREQ_FLAG_ADD);
 
     const BOOL sent = WinHttpSendRequest(request, WINHTTP_NO_ADDITIONAL_HEADERS, 0, payload.data(),
